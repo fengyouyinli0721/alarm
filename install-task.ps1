@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Install or update the daily 00:00 silent sleep alarm in Windows Task Scheduler.

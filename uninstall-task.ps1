@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Remove the SilentMidnightSleepAlarm task from Windows Task Scheduler.

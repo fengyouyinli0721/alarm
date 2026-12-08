@@ -1,17 +1,20 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Silent Midnight Sleep Alarm (无声睡觉弹窗提醒)
+    Silent Midnight Sleep Alarm (无声睡觉表情包弹窗提醒)
 .DESCRIPTION
-    Displays a silent, topmost WPF popup reminder at midnight (00:00) without playing any sound.
-    Supports snoozing (e.g., 5/10/15 minutes) and direct dismissal.
+    Displays a silent, topmost WPF popup reminder at midnight (00:00) with a meme image
+    from the configured folder without playing any sound.
+    Supports snoozing (5/15 minutes), switching meme images, and direct dismissal.
 #>
 [CmdletBinding()]
 param(
     [switch]$Test,
     [int]$SnoozeMinutes = 0,
     [string]$Title = "夜深了，该睡觉啦 🌙",
-    [string]$Message = "现在已经晚上 12 点了，放下手头的事，早点休息保护好身体。"
+    [string]$Message = "现在已经晚上 12 点了，放下手头的事，早点休息保护好身体。",
+    [string]$MemeDir = "C:\Users\64868\Documents\galgame表情包",
+    [string]$MemeFile = ""
 )
 
 Set-StrictMode -Version Latest
@@ -23,7 +26,10 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-STA', '-File', "`"$scriptPath`"")
     if ($Test) { $argList += '-Test' }
     if ($SnoozeMinutes -gt 0) { $argList += @('-SnoozeMinutes', $SnoozeMinutes) }
-    $argList += @('-Title', "`"$Title`"", '-Message', "`"$Message`"")
+    $argList += @('-Title', "`"$Title`"", '-Message', "`"$Message`"", '-MemeDir', "`"$MemeDir`"")
+    if (-not [string]::IsNullOrWhiteSpace($MemeFile)) {
+        $argList += @('-MemeFile', "`"$MemeFile`"")
+    }
     Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -WindowStyle Hidden
     exit 0
 }
@@ -32,12 +38,78 @@ Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 
+function Get-MemeFiles {
+    param([string]$Directory)
+    if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory)) {
+        return @()
+    }
+    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif')
+    return @(
+        Get-ChildItem -LiteralPath $Directory -File -ErrorAction SilentlyContinue |
+        Where-Object { $exts -contains $_.Extension.ToLowerInvariant() } |
+        Sort-Object Name
+    )
+}
+
+function Select-MemeImagePath {
+    param(
+        [string]$Directory,
+        [string]$SpecificFile,
+        [string]$ExcludePath = ""
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($SpecificFile) -and (Test-Path -LiteralPath $SpecificFile)) {
+        return $SpecificFile
+    }
+
+    $files = @(Get-MemeFiles -Directory $Directory)
+    if ($files.Count -eq 0) {
+        return $null
+    }
+
+    if ($files.Count -gt 1 -and -not [string]::IsNullOrWhiteSpace($ExcludePath)) {
+        $candidates = @($files | Where-Object { $_.FullName -ne $ExcludePath })
+        if ($candidates.Count -gt 0) {
+            return ($candidates | Get-Random).FullName
+        }
+    }
+
+    return ($files | Get-Random).FullName
+}
+
+function Load-BitmapImage {
+    param([string]$ImagePath)
+    if ([string]::IsNullOrWhiteSpace($ImagePath) -or -not (Test-Path -LiteralPath $ImagePath)) {
+        return $null
+    }
+    try {
+        $bitmap = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bitmap.BeginInit()
+        $bitmap.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bitmap.UriSource = New-Object System.Uri($ImagePath, [System.UriKind]::Absolute)
+        $bitmap.EndInit()
+        $bitmap.Freeze()
+        return $bitmap
+    } catch {
+        return $null
+    }
+}
+
 function Start-SnoozeTimer {
-    param([int]$Minutes)
-    $scriptPath = $MyInvocation.MyCommand.Path
-    if (-not $scriptPath) { $scriptPath = $PSCommandPath }
+    param(
+        [int]$Minutes,
+        [string]$Dir,
+        [string]$File
+    )
+    $scriptPath = $PSCommandPath
     $escapedScript = $scriptPath.Replace("'", "''")
-    $cmd = "Start-Sleep -Seconds $($Minutes * 60); & '$escapedScript' -SnoozeMinutes $Minutes"
+    $escapedDir = $Dir.Replace("'", "''")
+    $fileArg = ""
+    if (-not [string]::IsNullOrWhiteSpace($File)) {
+        $escapedFile = $File.Replace("'", "''")
+        $fileArg = " -MemeFile '$escapedFile'"
+    }
+    $cmd = "Start-Sleep -Seconds $($Minutes * 60); & '$escapedScript' -SnoozeMinutes $Minutes -MemeDir '$escapedDir'$fileArg"
     Start-Process -FilePath 'powershell.exe' -ArgumentList @(
         '-NoProfile',
         '-ExecutionPolicy', 'Bypass',
@@ -52,7 +124,9 @@ function Show-SilentSleepPopup {
         [string]$PopupTitle,
         [string]$PopupMessage,
         [bool]$IsTest,
-        [int]$FromSnooze
+        [int]$FromSnooze,
+        [string]$Dir,
+        [string]$SpecificFile
     )
 
     $nowStr = (Get-Date).ToString('HH:mm')
@@ -64,12 +138,16 @@ function Show-SilentSleepPopup {
         "每日 00:00 定时提醒 · 完全静音"
     }
 
+    $script:currentMemePath = Select-MemeImagePath -Directory $Dir -SpecificFile $SpecificFile
+    $initialBitmap = Load-BitmapImage -ImagePath $script:currentMemePath
+    $hasImage = ($null -ne $initialBitmap)
+
     $xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="睡觉提醒"
-        Width="440"
-        Height="290"
+        Width="480"
+        SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -85,11 +163,12 @@ function Show-SilentSleepPopup {
         <Border.Effect>
             <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.55"/>
         </Border.Effect>
-        <Grid Margin="24,20,24,20">
+        <Grid Margin="22,18,22,20">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
@@ -107,64 +186,98 @@ function Show-SilentSleepPopup {
                            FontFamily="Consolas"/>
             </DockPanel>
 
+            <!-- Meme Image Container -->
+            <Border x:Name="MemeContainer"
+                    Grid.Row="1"
+                    CornerRadius="12"
+                    Background="#101526"
+                    BorderBrush="#334F7CFF"
+                    BorderThickness="1"
+                    Padding="4"
+                    Margin="0,0,0,14"
+                    MaxHeight="280">
+                <Image x:Name="MemeImage"
+                       Stretch="Uniform"
+                       MaxHeight="270"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       Cursor="Hand"
+                       ToolTip="点击换一张表情包"/>
+            </Border>
+
             <!-- Title -->
             <TextBlock x:Name="TitleText"
-                       Grid.Row="1"
+                       Grid.Row="2"
                        Foreground="#F4F7FF"
-                       FontSize="22"
+                       FontSize="20"
                        FontWeight="Bold"
                        FontFamily="Microsoft YaHei UI"
                        TextWrapping="Wrap"
-                       Margin="0,0,0,10"/>
+                       Margin="0,0,0,6"/>
 
             <!-- Message -->
             <TextBlock x:Name="MessageText"
-                       Grid.Row="2"
+                       Grid.Row="3"
                        Foreground="#C6D0E8"
-                       FontSize="14.5"
-                       LineHeight="22"
+                       FontSize="14"
+                       LineHeight="21"
                        FontFamily="Microsoft YaHei UI"
                        TextWrapping="Wrap"
-                       VerticalAlignment="Top"/>
+                       Margin="0,0,0,16"/>
 
             <!-- Buttons -->
-            <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                <Button x:Name="Snooze5Btn"
-                        Content="5分钟后再提醒"
+            <DockPanel Grid.Row="4">
+                <Button x:Name="NextMemeBtn"
+                        DockPanel.Dock="Left"
+                        Content="换一张"
                         Height="36"
-                        Padding="14,0"
-                        Margin="0,0,8,0"
-                        Background="#28334E"
-                        Foreground="#DCE6FF"
-                        BorderBrush="#3D4E76"
+                        Padding="12,0"
+                        Background="#222C45"
+                        Foreground="#A9BEFF"
+                        BorderBrush="#364770"
                         BorderThickness="1"
                         FontFamily="Microsoft YaHei UI"
-                        FontSize="13"
+                        FontSize="12.5"
                         Cursor="Hand"/>
-                <Button x:Name="Snooze15Btn"
-                        Content="15分钟后"
-                        Height="36"
-                        Padding="14,0"
-                        Margin="0,0,10,0"
-                        Background="#28334E"
-                        Foreground="#DCE6FF"
-                        BorderBrush="#3D4E76"
-                        BorderThickness="1"
-                        FontFamily="Microsoft YaHei UI"
-                        FontSize="13"
-                        Cursor="Hand"/>
-                <Button x:Name="DismissBtn"
-                        Content="知道了，去睡觉"
-                        Height="36"
-                        Padding="18,0"
-                        Background="#4F7CFF"
-                        Foreground="#FFFFFF"
-                        BorderThickness="0"
-                        FontFamily="Microsoft YaHei UI"
-                        FontSize="13"
-                        FontWeight="SemiBold"
-                        Cursor="Hand"/>
-            </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="Snooze5Btn"
+                            Content="5分钟后"
+                            Height="36"
+                            Padding="12,0"
+                            Margin="0,0,8,0"
+                            Background="#28334E"
+                            Foreground="#DCE6FF"
+                            BorderBrush="#3D4E76"
+                            BorderThickness="1"
+                            FontFamily="Microsoft YaHei UI"
+                            FontSize="13"
+                            Cursor="Hand"/>
+                    <Button x:Name="Snooze15Btn"
+                            Content="15分钟后"
+                            Height="36"
+                            Padding="12,0"
+                            Margin="0,0,10,0"
+                            Background="#28334E"
+                            Foreground="#DCE6FF"
+                            BorderBrush="#3D4E76"
+                            BorderThickness="1"
+                            FontFamily="Microsoft YaHei UI"
+                            FontSize="13"
+                            Cursor="Hand"/>
+                    <Button x:Name="DismissBtn"
+                            Content="知道了，去睡觉"
+                            Height="36"
+                            Padding="16,0"
+                            Background="#4F7CFF"
+                            Foreground="#FFFFFF"
+                            BorderThickness="0"
+                            FontFamily="Microsoft YaHei UI"
+                            FontSize="13"
+                            FontWeight="SemiBold"
+                            Cursor="Hand"/>
+                </StackPanel>
+            </DockPanel>
         </Grid>
     </Border>
 </Window>
@@ -178,9 +291,38 @@ function Show-SilentSleepPopup {
     $window.FindName('TitleText').Text = $PopupTitle
     $window.FindName('MessageText').Text = $PopupMessage
 
-    # Allow dragging the frameless window
+    $memeContainer = $window.FindName('MemeContainer')
+    $memeImage = $window.FindName('MemeImage')
+    $nextMemeBtn = $window.FindName('NextMemeBtn')
+
+    if ($hasImage) {
+        $memeImage.Source = $initialBitmap
+    } else {
+        $memeContainer.Visibility = [System.Windows.Visibility]::Collapsed
+        $nextMemeBtn.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+
+    $switchMeme = {
+        $nextPath = Select-MemeImagePath -Directory $Dir -SpecificFile "" -ExcludePath $script:currentMemePath
+        $nextBmp = Load-BitmapImage -ImagePath $nextPath
+        if ($null -ne $nextBmp) {
+            $script:currentMemePath = $nextPath
+            $memeImage.Source = $nextBmp
+            $memeContainer.Visibility = [System.Windows.Visibility]::Visible
+        }
+    }
+
+    $nextMemeBtn.Add_Click($switchMeme)
+    $memeImage.Add_MouseLeftButtonUp({
+        param($sender, $e)
+        $e.Handled = $true
+        & $switchMeme
+    })
+
+    # Allow dragging the frameless window (ignore clicks on buttons/image)
     $window.Add_MouseLeftButtonDown({
-        if ($_.ButtonState -eq [System.Windows.Input.MouseButtonState]::Pressed) {
+        param($sender, $e)
+        if ($e.ButtonState -eq [System.Windows.Input.MouseButtonState]::Pressed -and $e.OriginalSource -ne $memeImage) {
             $window.DragMove()
         }
     })
@@ -219,8 +361,8 @@ function Show-SilentSleepPopup {
     $null = $window.ShowDialog()
 
     if ($script:selectedSnooze -gt 0) {
-        Start-SnoozeTimer -Minutes $script:selectedSnooze
+        Start-SnoozeTimer -Minutes $script:selectedSnooze -Dir $Dir -File $SpecificFile
     }
 }
 
-Show-SilentSleepPopup -PopupTitle $Title -PopupMessage $Message -IsTest:$Test -FromSnooze $SnoozeMinutes
+Show-SilentSleepPopup -PopupTitle $Title -PopupMessage $Message -IsTest:$Test -FromSnooze $SnoozeMinutes -Dir $MemeDir -SpecificFile $MemeFile
