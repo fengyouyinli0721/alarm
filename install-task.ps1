@@ -18,19 +18,22 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $alarmScript = Join-Path $scriptDir "sleep-alarm.ps1"
 
-if (-not (Test-Path -LiteralPath $alarmScript)) {
-    throw "未找到闹钟脚本：$alarmScript"
+$launcher = Join-Path $scriptDir "launch-alarm.vbs"
+foreach ($path in @($alarmScript, $launcher)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "未找到闹钟脚本：$path"
+    }
 }
 
 $parsedTime = [datetime]::ParseExact($TriggerTime, "HH:mm", [System.Globalization.CultureInfo]::InvariantCulture)
 
-$argument = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$alarmScript`""
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argument
+$argument = "//B //NoLogo `"$launcher`" /daily:$TriggerTime"
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument $argument
 $trigger = New-ScheduledTaskTrigger -Daily -At $parsedTime
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable `
+    -StartWhenAvailable:$false `
     -WakeToRun:$false `
     -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Hours 1)

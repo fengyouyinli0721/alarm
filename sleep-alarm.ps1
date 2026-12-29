@@ -20,17 +20,27 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Start-AlarmProcess {
+    param([string[]]$ArgumentList)
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -STA ' + ($ArgumentList -join ' ')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    [System.Diagnostics.Process]::Start($info).Dispose()
+}
+
 # Ensure STA apartment state for WPF
 if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
     $scriptPath = $MyInvocation.MyCommand.Path
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-STA', '-File', "`"$scriptPath`"")
+    $argList = @('-File', "`"$scriptPath`"")
     if ($Test) { $argList += '-Test' }
     if ($SnoozeMinutes -gt 0) { $argList += @('-SnoozeMinutes', $SnoozeMinutes) }
     $argList += @('-Title', "`"$Title`"", '-Message', "`"$Message`"", '-MemeDir', "`"$MemeDir`"")
     if (-not [string]::IsNullOrWhiteSpace($MemeFile)) {
         $argList += @('-MemeFile', "`"$MemeFile`"")
     }
-    Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -WindowStyle Hidden
+    Start-AlarmProcess -ArgumentList $argList
     exit 0
 }
 
@@ -110,13 +120,7 @@ function Start-SnoozeTimer {
         $fileArg = " -MemeFile '$escapedFile'"
     }
     $cmd = "Start-Sleep -Seconds $($Minutes * 60); & '$escapedScript' -SnoozeMinutes $Minutes -MemeDir '$escapedDir'$fileArg"
-    Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-        '-NoProfile',
-        '-ExecutionPolicy', 'Bypass',
-        '-WindowStyle', 'Hidden',
-        '-STA',
-        '-Command', $cmd
-    ) -WindowStyle Hidden
+    Start-AlarmProcess -ArgumentList @('-Command', "`"$cmd`"")
 }
 
 function Show-SilentSleepPopup {
